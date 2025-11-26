@@ -1,0 +1,354 @@
+---
+title: "Assignment5_surv727"
+author: "Line Nana Mba"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+
+```{r}
+
+
+```
+
+
+
+```{r}
+library(censusapi)
+library(tidyverse)
+library(magrittr)
+library(factoextra)
+library(maps)      
+```
+
+```{r}
+line_census_key <- read_file('line_census_key.txt')
+cs_key1 <- trimws(line_census_key)
+```
+
+
+#Pulling ACS data for Illinois counties 
+
+```{r}
+acs_il_c <- getCensus(
+  name    = "acs/acs5",
+  vintage = 2016,
+  vars    = c("NAME", "B01003_001E", "B19013_001E", "B19301_001E"),
+  region = "county:*",         # Get all counties
+  regionin = "state:17",       # State code 17 = Illinois
+  key    = cs_key1
+)
+```
+
+#Renaming Census codes
+
+```{r}
+acs_il_c <- acs_il_c %>%
+  rename(
+    pop       = B01003_001E,    # Total population
+    hh_income = B19013_001E,    # Median household income
+    income    = B19301_001E     # Per capita income
+  )
+```
+
+
+```{r}
+acs_il_c <- acs_il_c %>%
+  mutate(
+    pop       = as.numeric(pop),
+    hh_income = as.numeric(hh_income),
+    income    = as.numeric(income)
+  )
+```
+
+#Map data
+
+```{r}
+il_map <- map_data("county", region = "illinois")
+
+```
+
+#Creating a matching county name column in the ACS data for joining
+
+```{r}
+acs_il_c <- acs_il_c %>%
+  mutate(
+    county_name = NAME %>%
+      str_replace(" County, Illinois", "") %>% 
+      str_to_lower()                           
+  )
+```
+
+#Joining ACS data with map data
+```{r}
+acs_map <- il_map %>%
+  left_join(acs_il_c, by = c("subregion" = "county_name"))
+```
+
+
+#Ploting Per Capita Income Map
+```{r}
+ggplot(acs_map) +
+  geom_polygon(
+    aes(
+      x     = long,
+      y     = lat,
+      group = group,
+      fill  = income 
+    ),
+    color = "white",
+    size  = 0.2
+  ) +
+  coord_fixed(1.3) + 
+  scale_fill_viridis_c(option = "plasma") + 
+  labs(
+    title = "Per Capita Income by County, Illinois (ACS 2016)",
+    fill  = "Per Capita\nIncome"
+  ) +
+  theme_void() + 
+  theme(
+    plot.title = element_text(hjust = 0.5) 
+  )
+```
+
+#HIERARCHICAL CLUSTERING OF COUNTIES (k=4)
+
+#Building a data frame for clustering
+```{r}
+acs_il_c_clust <- acs_il_c %>%
+  select(NAME, pop, hh_income, income) %>%
+  drop_na()
+```
+
+#Scaling numeric variables
+```{r}
+county_scaled <- acs_il_c_clust %>%
+  select(pop, hh_income, income) %>%
+  scale()
+```
+
+#Computing the distance matrix
+```{r}
+dist_mat <- dist(county_scaled, method = "euclidean")
+```
+
+
+#Hierarchical clustering
+```{r}
+hc_ward <- hclust(dist_mat, method = "ward.D2")
+
+```
+
+#Plotting and choosing number of clusters (k=4)
+```{r}
+
+k_county <- 4 # Define the number of clusters here
+
+plot(hc_ward, labels = acs_il_c_clust$NAME, cex = 0.5,
+     main = "Hierarchical Clustering of IL Counties (Ward.D2)")
+
+rect.hclust(hc_ward, k = k_county, border = "red")
+
+```
+
+```{r}
+county_clusters <- cutree(hc_ward, k = k_county)
+```
+
+# Adding the new 'cluster' ID back to the data frame
+```{r}
+acs_il_c_clust <- acs_il_c_clust %>%
+  mutate(cluster = factor(county_clusters))
+
+```
+
+# number of counties in each cluster
+```{r}
+print("County Cluster Counts:")
+table(acs_il_c_clust$cluster)
+```
+
+#Merging clusters back to map data for visualization
+```{r}
+acs_il_c_with_cluster <- acs_il_c %>%
+  left_join(
+    acs_il_c_clust %>% select(NAME, cluster),
+    by = "NAME"
+  )
+```
+
+#joining the updated data frame to the map data
+```{r}
+ 
+acs_map_clust <- il_map %>%
+  left_join(
+    acs_il_c_with_cluster %>%
+      # Re-create the county_name key for the join
+      mutate(
+        county_name = NAME %>%
+          str_replace(" County, Illinois", "") %>%
+          str_to_lower()
+      ),
+    by = c("subregion" = "county_name")
+  )
+```
+
+#Counties colored by cluster
+```{r}
+ 
+ggplot(acs_map_clust) +
+  geom_polygon(
+    aes(
+      x = long, y = lat,
+      group = group,
+      fill  = cluster # Color the counties by the cluster factor
+    ),
+    color = "white",
+    size = 0.2
+  ) +
+  coord_fixed(1.3) +
+  labs(
+    title = "Illinois County Clusters (pop, hh_income, income)",
+    fill  = "Cluster"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+
+
+#ACS data for Illinois census tracts
+
+```{r}
+acs_il_t <- getCensus(
+  name    = "acs/acs5",
+  vintage = 2016,
+  vars    = c("NAME", "B01003_001E", "B19013_001E", "B19301_001E"),
+  region = "tract:*",           # Get all tracts
+  regionin = "state:17",
+  key    = cs_key1
+)
+
+# Replacing the Census sentinel value for missing data (-666666666) with NA
+acs_il_t %<>%
+  mutate(across(everything(), ~ ifelse(. == -666666666, NA, .))) %>%
+  rename(
+    pop       = B01003_001E,
+    hh_income = B19013_001E,
+    income    = B19301_001E
+  )
+
+# Converting variables to numeric and extracting the county name
+acs_il_t <- acs_il_t %>%
+  mutate(
+    pop       = as.numeric(pop),
+    hh_income = as.numeric(hh_income),
+    income    = as.numeric(income),
+    # Extracting the county name from the full NAME string
+    county = NAME %>%
+      str_extract("[^,]+ County") %>%
+      str_replace(" County", "")
+  )
+
+```
+
+#K-MEANS CLUSTERING FOR CENSUS TRACTS (k=5)
+
+```{r}
+acs_il_t_clust <- acs_il_t %>%
+  select(NAME, county, pop, hh_income, income) %>%
+  drop_na()
+
+#Scaling variables for clustering
+tract_scaled <- acs_il_t_clust %>%
+  select(pop, hh_income, income) %>%
+  scale()
+```
+
+#Optimal K (Elbow Method)
+```{r}
+set.seed(123)
+fviz_nbclust(
+  tract_scaled,
+  FUNcluster = kmeans,
+  method = "wss", 
+  k.max = 20
+)
+```
+
+
+```{r}
+set.seed(123)
+k_opt <- 5
+km_tract <- kmeans(tract_scaled, centers = k_opt, nstart = 25)
+```
+
+```{r}
+acs_il_t_clust <- acs_il_t_clust %>%
+  mutate(cluster = factor(km_tract$cluster))
+
+print("Tract Cluster Counts (K=5):")
+table(acs_il_t_clust$cluster)
+```
+
+#Cluster summaries
+
+```{r}
+cluster_summary <- acs_il_t_clust %>%
+  group_by(cluster) %>%
+  summarise(
+    mean_pop         = mean(pop, na.rm = TRUE),
+    mean_hh_income   = mean(hh_income, na.rm = TRUE),
+    mean_income      = mean(income, na.rm = TRUE),
+    # County appearing the most in this cluster
+    most_common_county = names(sort(table(county), decreasing = TRUE))[1],
+    .groups = "drop"
+  )
+
+print("Cluster Summary (Tracts):")
+print(cluster_summary)
+
+
+```
+
+#AUTOMATING K-MEANS OVER MULTIPLE K VALUES (K=2 to K=10)
+
+#Helper function to run kmeans
+```{r}
+run_kmeans_for_k <- function(k, scaled_data) {
+  set.seed(123)  # Set seed for reproducibility
+  kmeans(scaled_data, centers = k, nstart = 25)
+}
+```
+
+
+```{r}
+acs_il_t_multi <- acs_il_t_clust 
+```
+
+#Looping over K = 2 through K = 10 and adding a new column for each solution
+
+```{r}
+for (k in 2:10) {
+  # 1. Run kmeans for the current K
+  km <- run_kmeans_for_k(k, tract_scaled)
+  
+  # 2. Create the column name (e.g., "cluster_k2")
+  new_col_name <- paste0("cluster_k", k)
+  
+  # 3. Add the cluster membership factor to the data frame
+  # Using [[]] is a simple way to create a column inside a loop
+  acs_il_t_multi[[new_col_name]] <- factor(km$cluster)
+}
+```
+
+#first rows of updated data set
+
+```{r}
+print("First few rows of multi-cluster data:")
+head(acs_il_t_multi)
+```
+
+
+
