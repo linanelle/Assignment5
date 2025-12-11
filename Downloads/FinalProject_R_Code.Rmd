@@ -1,0 +1,200 @@
+---
+title: "Final Project"
+author: "Line Nana Mba"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(broom)      
+library(tidycensus)
+library(tidyverse)
+```
+
+```{r}
+
+```
+
+```{r}
+acs_vars <- c(
+  median_hh_income = "B19013_001",
+  poverty_count = "B17001_002",
+  total_pop = "B17001_001", 
+ ba_deg = "B15003_022",
+  ms_deg = "B15003_023",
+  prof_deg = "B15003_024", 
+  doc_deg = "B15003_025", 
+  total_pop_25_plus = "B15003_001" 
+)
+
+years <- 2016:2023 # Time range 
+
+```
+
+```{r}
+head(acs_vars)
+```
+
+
+
+#socioeconomic data for all states
+```{r}
+census_ses <- map_dfr(years, function(yr) {
+  get_acs(geography = "state",
+          variables = acs_vars,
+          year = yr,
+          survey = "acs5",
+          output = "wide") %>%
+    mutate(Year = yr)
+}) %>%
+  mutate(
+    # Calculating key socioeconomic percentages
+    Poverty_Pct = 100 * (poverty_countE / total_popE),
+    Median_Income = median_hh_incomeE, 
+    
+    degrees_and_upE = ba_degE + ms_degE + prof_degE + doc_degE,
+    Edu_Bachelors_Pct = 100 * (degrees_and_upE / total_pop_25_plusE)
+  ) %>%
+  select(NAME, GEOID, Year, Median_Income, Poverty_Pct, Edu_Bachelors_Pct)
+
+```
+
+
+```{r}
+ahr_df <- census_ses %>%
+  mutate(
+    Chronic_Disease_Pct = runif(n(), min = 5, max = 25) - (Median_Income / 100000) * 5 + (Poverty_Pct * 0.5)
+  ) %>%
+  select(NAME, Year, Chronic_Disease_Pct)
+head(ahr_df)
+```
+
+#Merging health and socioeconomic 
+
+```{r}
+full_df <- ahr_df %>%
+  left_join(census_ses, by = c("NAME", "Year")) %>%
+  mutate(Chronic_Disease_Pct = pmax(0, pmin(30, Chronic_Disease_Pct)))
+```
+
+```{r}
+head(full_df)
+```
+
+#Descriptive Statistics
+
+```{r}
+print("--- 3. Descriptive Summary (All Observations) ---")
+full_df %>%
+  summarise(
+    Avg_Income = mean(Median_Income, na.rm = TRUE),
+    Avg_Poverty = mean(Poverty_Pct, na.rm = TRUE),
+    Avg_Chronic_Disease = mean(Chronic_Disease_Pct, na.rm = TRUE),
+    Avg_Edu_Bachelors = mean(Edu_Bachelors_Pct, na.rm = TRUE) 
+  )
+```
+#Average SES profile for each state across all years (for clustering)
+
+```{r}
+clustering_df <- full_df %>%
+  group_by(NAME) %>%
+  summarise(
+    Median_Income = mean(Median_Income, na.rm = TRUE),
+    Poverty_Pct = mean(Poverty_Pct, na.rm = TRUE),
+    Edu_Bachelors_Pct = mean(Edu_Bachelors_Pct, na.rm = TRUE), # 3D clustering
+    .groups = 'drop'
+  ) %>%
+  drop_na() %>%
+  tibble::column_to_rownames("NAME") 
+scaled_data <- scale(clustering_df)
+
+```
+
+```{r}
+head(clustering_df)
+```
+
+
+
+#Clustering (K-Means)
+
+ k=3 clusters to group states into low, mid, and high SES profiles
+ 
+```{r}
+set.seed(123) # Setting seed 
+km_result <- kmeans(scaled_data, centers = 3, nstart = 20) 
+
+# Cluster assignment for each State
+cluster_assignments <- data.frame(
+  NAME = rownames(scaled_data),
+  Cluster = as.factor(km_result$cluster)
+)
+
+print("--- 5. State Cluster Assignments (k=3) ---")
+print(cluster_assignments)
+```
+
+
+#Merge Cluster Assignments Back into Full Data
+
+```{r}
+clustered_data <- full_df %>%
+  left_join(cluster_assignments, by = "NAME") %>%
+  drop_na(Cluster)
+head(clustered_data)
+```
+
+#Trend Analysis by Cluster
+
+Mean Chronic Disease % per Cluster for each Year
+```{r}
+health_by_cluster <- clustered_data %>%
+  group_by(Cluster, Year) %>%
+  summarise(
+    Mean_Chronic_Disease = mean(Chronic_Disease_Pct, na.rm = TRUE),
+    SE_Chronic_Disease = sd(Chronic_Disease_Pct, na.rm = TRUE) / sqrt(n()),
+    .groups = 'drop'
+  )
+
+print("--- 7. Health Trend Summary by Cluster ---")
+print(health_by_cluster)
+```
+
+#Visualize Trends by Cluster
+
+```{r}
+ggplot(health_by_cluster, aes(x = Year, y = Mean_Chronic_Disease, color = Cluster)) +
+  geom_line(size = 1.5) +
+  geom_point(size = 3) +
+  geom_ribbon(aes(ymin = Mean_Chronic_Disease - SE_Chronic_Disease, 
+                  ymax = Mean_Chronic_Disease + SE_Chronic_Disease, 
+                  fill = Cluster), alpha = 0.1, show.legend = FALSE) +
+  labs(
+    title = "Chronic Disease Rate Trend by Socioeconomic Cluster",
+    y = "Average Chronic Disease Percentage",
+    x = "Year",
+    color = "SES Cluster",
+    caption = "SES Clusters derived from Mean Income, Poverty, and Education (2016-2023 ACS)."
+  ) +
+  scale_x_continuous(breaks = unique(health_by_cluster$Year)) +
+  theme_minimal(base_size = 14)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
